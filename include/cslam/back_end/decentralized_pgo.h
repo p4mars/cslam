@@ -406,6 +406,9 @@ namespace cslam
 
         bool enable_broadcast_tf_frames_;
 
+        // srb fork: odometry factors (consecutive keyframes of one robot) are GNC known inliers
+        bool gnc_odometry_known_inliers_ = false;
+
         rclcpp::Publisher<cslam_common_interfaces::msg::ReferenceFrames>::SharedPtr
             reference_frame_per_robot_publisher_;
 

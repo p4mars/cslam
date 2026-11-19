@@ -35,6 +35,7 @@ DecentralizedPGO::DecentralizedPGO(std::shared_ptr<rclcpp::Node> &node)
 
   int max_waiting_param;
   node_->get_parameter("backend.max_waiting_time_sec", max_waiting_param);
+  node_->get_parameter("backend.gnc_odometry_known_inliers", gnc_odometry_known_inliers_);
   max_waiting_time_sec_ = rclcpp::Duration(max_waiting_param, 0);
 
   odometry_subscriber_ =
@@ -803,6 +804,39 @@ DecentralizedPGO::optimize(const gtsam::NonlinearFactorGraph::shared_ptr &graph,
   }
   try{
     gtsam::GncParams<gtsam::LevenbergMarquardtParams> params;
+    if (gnc_odometry_known_inliers_)
+    {
+      // srb fork: with every factor a GNC outlier candidate, many accurate loop closures can make
+      // rejecting a single odometry factor "cheaper", splitting a robot's trajectory into pieces.
+      // Odometry factors (consecutive keyframes of the same robot) and priors are known inliers;
+      // only loop closures remain subject to outlier rejection.
+      gtsam::GncParams<gtsam::LevenbergMarquardtParams>::IndexVector known_inliers;
+      for (size_t i = 0; i < graph->size(); ++i)
+      {
+        const auto &factor = graph->at(i);
+        if (!factor)
+        {
+          continue;
+        }
+        if (factor->size() == 1)
+        {
+          known_inliers.push_back(i);  // prior / anchor
+          continue;
+        }
+        auto between = boost::dynamic_pointer_cast<gtsam::BetweenFactor<gtsam::Pose3>>(factor);
+        if (!between)
+        {
+          continue;
+        }
+        const gtsam::LabeledSymbol s1(between->key1()), s2(between->key2());
+        const auto i1 = s1.index(), i2 = s2.index();
+        if (s1.label() == s2.label() && (i1 > i2 ? i1 - i2 : i2 - i1) == 1)
+        {
+          known_inliers.push_back(i);
+        }
+      }
+      params.setKnownInliers(known_inliers);
+    }
     gtsam::GncOptimizer<gtsam::GncParams<gtsam::LevenbergMarquardtParams>>
         optimizer(*graph, *initial, params);
     result = optimizer.optimize();
