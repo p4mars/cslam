@@ -237,10 +237,29 @@ void DecentralizedPGO::odometry_callback(
   gtsam::Pose3 current_estimate = odometry_msg_to_pose3(msg->odom);
   gtsam::LabeledSymbol symbol(GRAPH_LABEL, ROBOT_LABEL(robot_id_), msg->id);
 
-  odometry_pose_estimates_->insert(symbol, current_estimate);
+  // A keyframe id arriving twice used to abort the node (gtsam::ValuesKeyAlreadyExists);
+  // keep the newest estimate and say so instead.
+  if (odometry_pose_estimates_->exists(symbol))
+  {
+    RCLCPP_WARN(node_->get_logger(),
+                "Duplicate keyframe odometry for (%u,%u), keeping the newer estimate.",
+                robot_id_, msg->id);
+    odometry_pose_estimates_->update(symbol, current_estimate);
+  }
+  else
+  {
+    odometry_pose_estimates_->insert(symbol, current_estimate);
+  }
   if (msg->id == 0)
   {
-    current_pose_estimates_->insert(symbol, current_estimate);
+    if (current_pose_estimates_->exists(symbol))
+    {
+      current_pose_estimates_->update(symbol, current_estimate);
+    }
+    else
+    {
+      current_pose_estimates_->insert(symbol, current_estimate);
+    }
   }
 
   if (latest_local_symbol_ != gtsam::LabeledSymbol())
@@ -571,7 +590,28 @@ DecentralizedPGO::aggregate_pose_graphs()
   {
     if (is_pose_graph_connected[id])
     {
-      estimates->insert(*other_robots_graph_and_estimates_[id].second);
+      // Insert key by key: a neighbour's estimates can hold keys that are already in
+      // `estimates` (e.g. our own keyframes), which made Values::insert abort the node.
+      unsigned int nb_duplicates = 0;
+      gtsam::Key first_duplicate = 0;
+      for (const auto &key_value : *other_robots_graph_and_estimates_[id].second)
+      {
+        if (estimates->exists(key_value.key))
+        {
+          if (nb_duplicates++ == 0)
+          {
+            first_duplicate = key_value.key;
+          }
+          continue;
+        }
+        estimates->insert(key_value.key, key_value.value);
+      }
+      if (nb_duplicates > 0)
+      {
+        RCLCPP_WARN(node_->get_logger(),
+                    "Pose graph of robot %u repeats %u known keys (first: %s), kept the existing estimates.",
+                    id, nb_duplicates, gtsam::DefaultKeyFormatter(first_duplicate).c_str());
+      }
     }
   }
 
